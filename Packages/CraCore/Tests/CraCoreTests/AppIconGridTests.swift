@@ -8,6 +8,10 @@ import Testing
 /// 0.1.57). Since Cra adopted Gilad S.'s icon (27 Nov), actool renders it from resources/AppIcon.icon
 /// (scripts/compile-app-icon.sh, as scripts/build.sh does); macOS 26 and later draw the catalog (AppIconCatalogTests).
 struct AppIconGridTests {
+    private static let root = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+
     @Test(.bug("https://github.com/VictorKildahl/cra/issues/739")) func theBundledIconSitsOnApplesGrid() throws {
         let images = try Self.compiledImages("resources/AppIcon.icon")
         let image = try #require(images.max { $0.width < $1.width })
@@ -44,10 +48,29 @@ struct AppIconGridTests {
         #expect(box.width >= 400, "the tile is \(box.width) px wide")
     }
 
+    @Test(.bug("https://github.com/VictorKildahl/cra/issues/935")) func theLegacyIconsMatchTheMacOSRenditions() throws {
+        for document in ["resources/AppIcon.icon", "resources/app-icons/AppIcon-Original.icon"] {
+            let images = try Self.compiledImages(document)
+            let shipped = try #require(images.first { $0.width == 1024 && $0.height == 1024 })
+            let png = FileManager.default.temporaryDirectory.appendingPathComponent("cra-icon-\(UUID().uuidString).png")
+            defer { try? FileManager.default.removeItem(at: png) }
+            let process = Process()
+            process.executableURL = Self.root.appendingPathComponent("scripts/render-icon-as-macos.sh")
+            process.arguments = [Self.root.appendingPathComponent(document).path, png.path, "1024"]
+            try process.run()
+            process.waitUntilExit()
+            try #require(process.terminationStatus == 0)
+            let source = try #require(CGImageSourceCreateWithURL(png as CFURL, nil))
+            let native = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            try #require(native.width == shipped.width && native.height == shipped.height)
+            let expected = try #require(Self.rgba(native))
+            let actual = try #require(Self.rgba(shipped))
+            let off = zip(actual, expected).filter { abs(Int($0) - Int($1)) > 40 }.count
+            #expect(off < expected.count / 500, "\(document): \(off) channels differ from the macOS rendition")
+        }
+    }
+
     private static func compiledImages(_ document: String) throws -> [CGImage] {
-        let root = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent()
         let icon = root.appendingPathComponent(document)
         let out = FileManager.default.temporaryDirectory.appendingPathComponent("cra-app-icon-grid-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: out) }
@@ -65,8 +88,7 @@ struct AppIconGridTests {
         return (0..<CGImageSourceGetCount(source)).compactMap { CGImageSourceCreateImageAtIndex(source, $0, nil) }
     }
 
-    /// The smallest rectangle holding every pixel more than 6 % opaque, in pixels from the top left.
-    private static func opaqueBox(_ image: CGImage) -> CGRect? {
+    private static func rgba(_ image: CGImage) -> [UInt8]? {
         let w = image.width, h = image.height
         var pixels = [UInt8](repeating: 0, count: w * h * 4)
         let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
@@ -76,7 +98,13 @@ struct AppIconGridTests {
             context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
             return true
         }
-        guard drawn else { return nil }
+        return drawn ? pixels : nil
+    }
+
+    /// The smallest rectangle holding every pixel more than 6 % opaque, in pixels from the top left.
+    private static func opaqueBox(_ image: CGImage) -> CGRect? {
+        guard let pixels = rgba(image) else { return nil }
+        let w = image.width, h = image.height
         var minX = w, minY = h, maxX = -1, maxY = -1
         for y in 0..<h { for x in 0..<w where pixels[(y * w + x) * 4 + 3] > 16 {
             minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)

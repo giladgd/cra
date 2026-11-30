@@ -31,13 +31,17 @@ xcrun --sdk macosx actool "${inputs[@]}" --compile "$TMP/actool" --app-icon "$NA
   { echo "compile-app-icon.sh: actool made no $NAME catalog from $ICON" >&2; exit 1; }
 cp "$TMP/actool/Assets.car" "$OUT/Assets.car"
 
-"$ICTOOL" "$ICON" --export-image --output-file "$TMP/full.png" --platform macOS --rendition Default \
-  --width 1024 --height 1024 --scale 1 > /dev/null
-[ -s "$TMP/full.png" ] || { echo "compile-app-icon.sh: ictool rendered nothing from $ICON" >&2; exit 1; }
-
-# Build a 1024 px legacy icon on Apple's grid. actool's .icns stops at 256 px.
-sips -z 824 824 "$TMP/full.png" --out "$TMP/tile.png" > /dev/null
-sips -p 1024 1024 "$TMP/tile.png" --out "$TMP/grid.png" > /dev/null
+# The pictures are the icon as macOS draws it in the Dock, glass shine included, already on Apple's grid (the tile 824
+# of 1024 px, centred; 412 of 512 for the picker's tiles). ictool draws it flatter; it's only the fallback for a Mac
+# that can't draw app icons here (no login session), with a warning.
+if ! scripts/render-icon-as-macos.sh "$ICON" "$TMP/grid.png" 1024 2> "$TMP/render.log"; then
+  echo "compile-app-icon.sh: macOS couldn't draw the icon ($(tr '\n' ' ' < "$TMP/render.log")); its pictures come from ictool, flatter than the Dock" >&2
+  "$ICTOOL" "$ICON" --export-image --output-file "$TMP/full.png" --platform macOS --rendition Default \
+    --width 1024 --height 1024 --scale 1 > /dev/null
+  [ -s "$TMP/full.png" ] || { echo "compile-app-icon.sh: ictool rendered nothing from $ICON" >&2; exit 1; }
+  sips -z 824 824 "$TMP/full.png" --out "$TMP/tile.png" > /dev/null
+  sips -p 1024 1024 "$TMP/tile.png" --out "$TMP/grid.png" > /dev/null
+fi
 mkdir -p "$TMP/AppIcon.iconset"
 for size in 16 32 128 256 512; do
   sips -z "$size" "$size" "$TMP/grid.png" --out "$TMP/AppIcon.iconset/icon_${size}x${size}.png" > /dev/null
